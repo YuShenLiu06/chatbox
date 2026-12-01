@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RowBackedSessionRepository } from '../application/session/RowBackedSessionRepository'
 import { SessionRowWriteQueue } from '../application/session/SessionRowWriteQueue'
@@ -158,7 +159,19 @@ describe('SQL row transfer', () => {
     for (const thread of next.rows.threads) await writer.appendThread(thread)
     for (const message of next.rows.messages) await writer.appendMessage(message)
     expect(database.batchCount).toBeLessThanOrEqual(Math.ceil(300 / 128) + 2)
+    const queries = vi.spyOn(database, 'query')
     await writer.publish()
+    const validation = queries.mock.calls.find(([sql]) => sql.startsWith('WITH RECURSIVE path('))
+    assert(validation)
+    const [sql, params] = validation
+    const plan = await database.query<{ id: number; parent: number; detail: string }>(
+      `EXPLAIN QUERY PLAN ${sql}`,
+      params
+    )
+    const recursiveStep = plan.find((step) => step.detail === 'RECURSIVE STEP')
+    assert(recursiveStep)
+    const messageLookup = plan.find((step) => step.parent === recursiveStep.id && step.detail.startsWith('SEARCH m '))
+    expect(messageLookup?.detail).toContain('message_id=?')
     await writer.dispose()
     const rows = []
     for await (const row of store.iterateRows({ sessionId: 's', expectedRevision: 1 })) rows.push(row)
